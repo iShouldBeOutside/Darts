@@ -1324,12 +1324,34 @@ function finishGame(winnerName, winnerIdx, subText, isCheckout) {
     };
   });
 
+  // Round-by-round (visit-by-visit) detail, recorded from now on.
+  // G.history[p] is one entry per completed visit ({total, bust}).
+  // The winning checkout visit is only stored as its last dart in
+  // history, so replace that last entry with the whole checkout visit
+  // (turnStartScore) — otherwise the detail table would understate it.
+  const rounds = {};
+  G.players.forEach((p, i) => {
+    let visits = (G.history[p] || []).map(h => ({ score: h.total || 0, bust: !!h.bust }));
+    if (isCheckout && p === winnerName && visits.length > 0) {
+      visits[visits.length - 1] = { score: G.turnStartScore, bust: false };
+    } else if (isCheckout && p === winnerName && visits.length === 0) {
+      visits = [{ score: G.turnStartScore, bust: false }];
+    }
+    let left = G.startScore;
+    rounds[G.playerPids[i]] = visits.map(v => {
+      if (!v.bust) left = Math.max(0, left - v.score);
+      return { score: v.score, bust: v.bust, left };
+    });
+  });
+
   const record = {
     gameType: 'x01',
     variant:  G.variant,
+    startScore: G.startScore,
     players:  G.players.map((name, i) => ({ pid: G.playerPids[i], name })),
     winner:   G.playerPids[winnerIdx],
     results,
+    rounds,
   };
 
   // logGame is defined in players.js — saves to darts_games and updates

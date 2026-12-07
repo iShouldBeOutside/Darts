@@ -78,6 +78,7 @@
 <script src="sfx.js"></script>
 <script src="utils.js"></script>
 <script src="players.js"></script>
+<script src="game-detail.js"></script>
 </head>
 <body>
 
@@ -97,7 +98,22 @@
     <div class="tab-btn" id="tabbtn-mystats">MY STATS</div>
     <div class="tab-btn" id="tabbtn-compare">COMPARE</div>
     <div class="tab-btn" id="tabbtn-players">PLAYERS</div>
+    <div class="tab-btn" id="tabbtn-history">HISTORY</div>
   </div>
+
+  <!-- Global date filter: applies to Leaderboard, My Stats, Compare
+       and History on this page. ALL = everything, THIS YEAR = YTD,
+       THIS MONTH = MTD. Stored in memory only for this visit. -->
+  <div class="s-section">
+    <span class="s-label">[ DATE ]</span>
+    <div class="chip-row" id="date-pills">
+      <div class="chip chip-auto on" data-period="all">ALL TIME</div>
+      <div class="chip chip-auto" data-period="ytd">THIS YEAR (YTD)</div>
+      <div class="chip chip-auto" data-period="mtd">THIS MONTH (MTD)</div>
+    </div>
+    <div class="row2-hint">SERVER GAMES WILL APPEAR HERE ONCE SYNC IS LIVE — FOR NOW THIS IS THIS DEVICE'S HISTORY.</div>
+  </div>
+  <div style="margin-bottom:1rem"><a href="data.html" style="color:var(--led-amber);font-size:0.7rem;letter-spacing:0.06em">DATA · EXPORT / IMPORT →</a></div>
 
   <!-- ══════════════════════════════════════
        TAB 1: LEADERBOARD
@@ -170,6 +186,25 @@
     <div id="cmp-result"></div>
   </div>
 
+  <!-- TAB: HISTORY — every game, clickable into round-by-round detail.
+       Filtered by the DATE pills above, plus type and player below. -->
+  <div id="tab-history" style="display:none">
+    <div class="s-section">
+      <span class="s-label">[ GAME TYPE ]</span>
+      <div class="chip-row" id="hist-gametype-pills">
+        <div class="chip chip-auto on" data-type="all">ALL</div>
+        <div class="chip chip-auto" data-type="cricket">CRICKET</div>
+        <div class="chip chip-auto" data-type="x01">X01</div>
+      </div>
+    </div>
+    <div class="s-section">
+      <span class="s-label">[ PLAYER ] <span style="color:var(--text-dim);text-transform:none;letter-spacing:0">(none = all players)</span></span>
+      <div class="chip-row" id="hist-player-pills"></div>
+    </div>
+    <div class="row2-hint" style="margin-bottom:0.8rem">TAP A GAME FOR ROUND-BY-ROUND DETAIL. GAMES BEFORE THIS UPDATE ONLY STORED TOTALS.</div>
+    <div id="hist-list"></div>
+  </div>
+
 </div>
 
 <div id="toast"></div>
@@ -197,7 +232,16 @@ function escapeHtml(str) {
 /* ══════════════════════════════════════
    TAB SWITCHING
 ══════════════════════════════════════ */
-const TABS = ['leaderboard', 'mystats', 'compare', 'players'];
+const TABS = ['leaderboard', 'mystats', 'compare', 'players', 'history'];
+let statsPeriod = 'all'; // 'all' | 'ytd' | 'mtd' — set by the DATE pills above
+function rerenderCurrentTab() {
+  const cur = TABS.find(x => document.getElementById('tab-' + x).style.display !== 'none') || 'leaderboard';
+  if (cur === 'mystats') renderMyStats();
+  else if (cur === 'compare') { renderComparePills(); renderCompareResult(); }
+  else if (cur === 'players') renderPlayersAdmin();
+  else if (cur === 'history') { renderHistoryPills(); renderHistoryList(); }
+  else { renderVariantChips(); renderLeaderboardTable(); }
+}
 
 function switchTab(name) {
   TABS.forEach(t => {
@@ -207,6 +251,7 @@ function switchTab(name) {
   if (name === 'mystats') renderMyStats();
   if (name === 'compare') { renderComparePills(); renderCompareResult(); }
   if (name === 'players') renderPlayersAdmin();
+  if (name === 'history') { renderHistoryPills(); renderHistoryList(); }
 }
 
 /* ══════════════════════════════════════
@@ -220,7 +265,7 @@ function renderPlayerPills(containerId, selectedSet, onToggle) {
   const wrap = document.getElementById(containerId);
   wrap.innerHTML = '';
 
-  const list = Object.values(playersObj).sort((a, b) => a.name.localeCompare(b.name));
+  const list = Object.values(playersObj).filter(p => !p.hidden).sort((a, b) => a.name.localeCompare(b.name));
 
   if (list.length === 0) {
     wrap.innerHTML = '<div class="row2-hint">NO PLAYERS YET — ADD ONE FROM ANY GAME SCREEN.</div>';
@@ -268,7 +313,7 @@ function renderHistRow(game, viewerPid) {
   const won = game.winner === viewerPid;
   const dateStr = new Date(game.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
   return `
-    <div class="hist-row">
+    <div class="hist-row" style="cursor:pointer" onclick="showGameDetailById('${game.gameId}')" title="Tap for round-by-round detail">
       <div class="hist-top">
         <span class="hist-result ${won ? 'win' : 'loss'}">${won ? 'W' : 'L'}</span>
         <span class="hist-type">${variantLabel(game)}</span>
@@ -331,7 +376,7 @@ function renderVariantChips() {
 function countGamesAndWins(pid, gameType, variant) {
   let games = 0;
   let wins  = 0;
-  getGames().forEach(g => {
+  filterGamesByPeriod(getGames(), statsPeriod).forEach(g => {
     if (g.gameType !== gameType) return;
     if (variant !== 'all' && g.variant !== variant) return;
     const r = g.results[pid];
@@ -347,16 +392,20 @@ function computeLeaderboardRows(gameType, variant, minGames, selectedPids) {
   const rows = [];
 
   Object.values(playersObj).forEach(p => {
+    if (p.hidden) return; // hidden players never appear in stats
     if (selectedPids.size > 0 && !selectedPids.has(p.pid)) return; // player-filter chips active and this one isn't picked
 
     const { games, wins } = countGamesAndWins(p.pid, gameType, variant);
     if (games < minGames) return;
 
     const metric = gameType === 'cricket'
-      ? getCareerMPR(p.pid, variant === 'all' ? null : variant)
-      : getCareerPPD(p.pid, variant === 'all' ? null : variant);
+      ? getCareerMPR(p.pid, variant === 'all' ? null : variant, statsPeriod)
+      : getCareerPPD(p.pid, variant === 'all' ? null : variant, statsPeriod);
+    const bestAvg = gameType === 'cricket'
+      ? getBestGameMPR(p.pid, statsPeriod, variant === 'all' ? null : variant)
+      : getBestGamePPD(p.pid, statsPeriod, variant === 'all' ? null : variant);
 
-    rows.push({ pid: p.pid, name: displayName(p, playersObj), metric, games, wins });
+    rows.push({ pid: p.pid, name: displayName(p, playersObj), metric, games, wins, bestAvg });
   });
 
   // Highest metric first; players with no data (null) sink to the bottom; ties broken alphabetically.
@@ -372,7 +421,7 @@ function computeLeaderboardRows(gameType, variant, minGames, selectedPids) {
 }
 
 function renderLeaderboardTable() {
-  const totalOfType = getGames().filter(g => g.gameType === lbGameType).length;
+  const totalOfType = filterGamesByPeriod(getGames(), statsPeriod).filter(g => g.gameType === lbGameType).length;
   const tableWrap = document.getElementById('lb-table-wrap');
   const emptyWrap = document.getElementById('lb-empty');
 
@@ -395,19 +444,20 @@ function renderLeaderboardTable() {
   const metricLabel = lbGameType === 'cricket' ? 'MPR' : 'PPD';
 
   let html = `<div style="overflow-x:auto"><table class="score-table"><thead><tr>
-    <th>#</th><th>PLAYER</th><th>${metricLabel}</th><th>HIGHEST</th><th>GAMES</th><th>WINS</th>
+    <th>#</th><th>PLAYER</th><th>${metricLabel}</th><th>HIGHEST</th><th>BEST AVG</th><th>GAMES</th><th>WINS</th>
   </tr></thead><tbody>`;
 
   if (rows.length === 0) {
-    html += `<tr><td colspan="6" style="text-align:center;padding:1rem;color:var(--text-dim)">NO PLAYERS MATCH THESE FILTERS</td></tr>`;
+    html += `<tr><td colspan="7" style="text-align:center;padding:1rem;color:var(--text-dim)">NO PLAYERS MATCH THESE FILTERS</td></tr>`;
   } else {
     rows.forEach((r, i) => {
-      const highest = lbGameType === 'cricket' ? getHighestCricketMarks(r.pid) : getHighestX01Visit(r.pid);
+      const highest = lbGameType === 'cricket' ? getHighestCricketMarks(r.pid, statsPeriod) : getHighestX01Visit(r.pid, statsPeriod);
       html += `<tr>
         <td style="text-align:center">${i + 1}</td>
         <td><a href="profile.html?pid=${encodeURIComponent(r.pid)}" style="color:inherit;text-decoration:none">${escapeHtml(r.name)}</a></td>
         <td style="text-align:center;color:var(--led-amber)">${r.metric !== null ? r.metric : '—'}</td>
         <td style="text-align:center">${highest !== null ? highest : '—'}</td>
+        <td style="text-align:center;color:var(--led-amber)">${r.bestAvg !== null ? r.bestAvg : '—'}</td>
         <td style="text-align:center">${r.games}</td>
         <td style="text-align:center">${r.wins}</td>
       </tr>`;
@@ -440,17 +490,17 @@ function renderMyStats() {
     return;
   }
 
-  const ownerGames = getGames().filter(g => g.players.some(p => p.pid === ownerPid));
+  const ownerGames = filterGamesByPeriod(getGames(), statsPeriod).filter(g => g.players.some(p => p.pid === ownerPid));
   const winCount  = ownerGames.filter(g => g.winner === ownerPid).length;
   const lossCount = ownerGames.length - winCount;
   const winPct    = ownerGames.length > 0 ? Math.round((winCount / ownerGames.length) * 100) + '%' : '—';
 
   const fmt = v => v !== null ? v : '—';
-  const mprAll = getCareerMPR(ownerPid, null);
-  const mprReg = getCareerMPR(ownerPid, 'regular');
-  const mprCut = getCareerMPR(ownerPid, 'cutthroat');
-  const mprHit = getCareerMPR(ownerPid, 'hit-only');
-  const ppdAll = getCareerPPD(ownerPid, null);
+  const mprAll = getCareerMPR(ownerPid, null, statsPeriod);
+  const mprReg = getCareerMPR(ownerPid, 'regular', statsPeriod);
+  const mprCut = getCareerMPR(ownerPid, 'cutthroat', statsPeriod);
+  const mprHit = getCareerMPR(ownerPid, 'hit-only', statsPeriod);
+  const ppdAll = getCareerPPD(ownerPid, null, statsPeriod);
 
   const recent = ownerGames.slice().sort((a, b) => new Date(b.date) - new Date(a.date)).slice(0, 10);
 
@@ -483,10 +533,31 @@ function renderMyStats() {
 
     <div class="s-label">[ HIGHEST SCORES ]</div>
     <div class="row2-hint" style="margin-bottom:1.2rem">
-      X01 HIGHEST VISIT (3 DARTS): <span style="color:var(--led-amber)">${fmt(getHighestX01Visit(ownerPid))}</span><br>
-      CRICKET HIGHEST MARKS IN ONE ROUND: <span style="color:var(--led-amber)">${fmt(getHighestCricketMarks(ownerPid))}</span><br>
+      X01 HIGHEST VISIT (3 DARTS): <span style="color:var(--led-amber)">${fmt(getHighestX01Visit(ownerPid, statsPeriod))}</span><br>
+      CRICKET HIGHEST MARKS IN ONE ROUND: <span style="color:var(--led-amber)">${fmt(getHighestCricketMarks(ownerPid, statsPeriod))}</span><br>
       <span style="font-size:0.6rem">— = NO GAME LOGGED SINCE THIS WAS ADDED; OLD GAMES DID NOT RECORD PER-VISIT SCORES.</span>
     </div>
+
+    <div class="s-label">[ BEST GAME AVERAGE ]</div>
+    <div class="row2-hint" style="margin-bottom:1.2rem">
+      BEST X01 GAME (PPD IN ONE GAME): <span style="color:var(--led-amber)">${fmt(getBestGamePPD(ownerPid, statsPeriod))}</span><br>
+      BEST CRICKET GAME (MPR IN ONE GAME): <span style="color:var(--led-amber)">${fmt(getBestGameMPR(ownerPid, statsPeriod))}</span><br>
+      <span style="font-size:0.6rem">THIS IS A WHOLE-GAME AVERAGE — DIFFERENT FROM THE HIGHEST SINGLE VISIT / ROUND ABOVE.</span>
+    </div>
+
+    <div class="s-label">[ TREND CHART ]</div>
+    <div style="display:flex;gap:0.4rem;flex-wrap:wrap;margin-bottom:0.6rem">
+      <select class="led-input" id="chart-player" style="max-width:180px"></select>
+      <select class="led-input" id="chart-metric" style="max-width:180px">
+        <option value="ppd">X01 PPD</option>
+        <option value="mpr">CRICKET MPR</option>
+      </select>
+      <select class="led-input" id="chart-agg" style="max-width:180px">
+        <option value="game">PER GAME</option>
+        <option value="month">PER MONTH (AVG)</option>
+      </select>
+    </div>
+    <div id="chart-wrap" style="margin-bottom:1.2rem"></div>
 
     <div class="s-label">[ RECENT GAMES ]</div>
     <div id="mystats-recent-list">
@@ -497,6 +568,19 @@ function renderMyStats() {
   `;
 
   container.innerHTML = html;
+
+  // Trend chart: player dropdown defaults to the owner, metric/agg change re-renders.
+  const chartSel = document.getElementById('chart-player');
+  visiblePlayers().sort((a, b) => a.name.localeCompare(b.name)).forEach(pl => {
+    const o = document.createElement('option');
+    o.value = pl.pid; o.textContent = pl.name; if (pl.pid === ownerPid) o.selected = true;
+    chartSel.appendChild(o);
+  });
+  const renderChartNow = () => renderTrendChart(chartSel.value, document.getElementById('chart-metric').value, document.getElementById('chart-agg').value);
+  chartSel.addEventListener('change', renderChartNow);
+  document.getElementById('chart-metric').addEventListener('change', renderChartNow);
+  document.getElementById('chart-agg').addEventListener('change', renderChartNow);
+  renderChartNow();
 
   document.getElementById('mystats-change-owner').addEventListener('click', () => {
     // setDeviceOwnerPid('') stores an empty string. getDeviceOwnerPid() does
@@ -530,13 +614,15 @@ function renderCompareResult() {
 
   const playersObj = getPlayers();
   const statRows = [
-    { label: 'CRICKET MPR (ALL)',       fn: pid => getCareerMPR(pid, null) },
-    { label: 'CRICKET MPR (REGULAR)',   fn: pid => getCareerMPR(pid, 'regular') },
-    { label: 'CRICKET MPR (CUTTHROAT)', fn: pid => getCareerMPR(pid, 'cutthroat') },
-    { label: 'CRICKET MPR (HIT-ONLY)',  fn: pid => getCareerMPR(pid, 'hit-only') },
-    { label: 'X01 PPD (ALL)',           fn: pid => getCareerPPD(pid, null) },
-    { label: 'CRICKET HIGHEST MARKS/RD (CAREER)', fn: pid => getHighestCricketMarks(pid) },
-    { label: 'X01 HIGHEST VISIT (CAREER)',        fn: pid => getHighestX01Visit(pid) },
+    { label: 'CRICKET MPR (ALL)',       fn: pid => getCareerMPR(pid, null, statsPeriod) },
+    { label: 'CRICKET MPR (REGULAR)',   fn: pid => getCareerMPR(pid, 'regular', statsPeriod) },
+    { label: 'CRICKET MPR (CUTTHROAT)', fn: pid => getCareerMPR(pid, 'cutthroat', statsPeriod) },
+    { label: 'CRICKET MPR (HIT-ONLY)',  fn: pid => getCareerMPR(pid, 'hit-only', statsPeriod) },
+    { label: 'X01 PPD (ALL)',           fn: pid => getCareerPPD(pid, null, statsPeriod) },
+    { label: 'CRICKET HIGHEST MARKS/RD (CAREER)', fn: pid => getHighestCricketMarks(pid, statsPeriod) },
+    { label: 'X01 HIGHEST VISIT (CAREER)',        fn: pid => getHighestX01Visit(pid, statsPeriod) },
+    { label: 'BEST CRICKET GAME MPR',             fn: pid => getBestGameMPR(pid, statsPeriod) },
+    { label: 'BEST X01 GAME PPD',                 fn: pid => getBestGamePPD(pid, statsPeriod) },
   ];
 
   let html = '<div style="overflow-x:auto"><table class="score-table"><thead><tr><th></th>';
@@ -560,7 +646,7 @@ function renderCompareResult() {
   // averages, so a long game counts more than a short one. "Highest" is
   // the best single visit / round in those shared games only — not
   // career — and is "—" for old games that did not record it.
-  const sharedGames = getGames().filter(g => pids.every(pid => g.players.some(p => p.pid === pid)));
+  const sharedGames = filterGamesByPeriod(getGames(), statsPeriod).filter(g => pids.every(pid => g.players.some(p => p.pid === pid)));
   html += `<tr><td style="text-align:left;color:var(--text-dim);font-size:0.62rem;letter-spacing:0.05em">H2H WINS (${sharedGames.length} SHARED)</td>`;
   pids.forEach(pid => {
     const wins = sharedGames.filter(g => g.winner === pid).length;
@@ -600,16 +686,128 @@ function renderCompareResult() {
 }
 
 /* ══════════════════════════════════════
+   TREND CHART (My Stats) — no external library, so it works offline.
+   Metric: per-game PPD (x01) or MPR (cricket) for one player, or the
+   weighted monthly average of the same. Full "build any chart with
+   any field" (multiple series, custom axes) is a server-side job
+   later — this covers the trends people actually check on a phone.
+══════════════════════════════════════ */
+function renderTrendChart(pid, metric, agg) {
+  const wrap = document.getElementById('chart-wrap');
+  if (!wrap) return;
+  const type = metric === 'mpr' ? 'cricket' : 'x01';
+  const games = filterGamesByPeriod(getGames(), statsPeriod)
+    .filter(g => g.gameType === type && g.results[pid])
+    .sort((a, b) => new Date(a.date) - new Date(b.date));
+  if (games.length === 0) { wrap.innerHTML = '<div class="row2-hint">NO GAMES FOR THIS METRIC IN THIS PERIOD.</div>'; return; }
+  let points = [];
+  if (agg === 'month') {
+    const byMonth = {};
+    games.forEach(g => {
+      const d = new Date(g.date); const k = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+      if (!byMonth[k]) byMonth[k] = { num: 0, den: 0 };
+      const r = g.results[pid];
+      if (type === 'cricket') { byMonth[k].num += r.marks || 0; byMonth[k].den += r.rounds || 0; }
+      else { byMonth[k].num += r.pointsScored || 0; byMonth[k].den += r.dartsThrown || 0; }
+    });
+    points = Object.keys(byMonth).sort().map(k => ({ label: k, value: byMonth[k].den > 0 ? +(byMonth[k].num / byMonth[k].den).toFixed(2) : 0 }));
+  } else {
+    points = games.map(g => ({ label: new Date(g.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }), value: g.results[pid][type === 'cricket' ? 'mpr' : 'ppd'] || 0 }));
+  }
+  if (points.length < 2) { wrap.innerHTML = '<div class="row2-hint">NEED AT LEAST 2 GAMES TO DRAW A TREND. FIRST: ' + points[0].value + '</div>'; return; }
+  const W = 340, H = 170, PL = 36, PR = 8, PT = 10, PB = 24;
+  const vals = points.map(x => x.value);
+  let mn = Math.min(...vals), mx = Math.max(...vals);
+  if (mx === mn) mx = mn + 1;
+  const X = i => PL + (i / (points.length - 1)) * (W - PL - PR);
+  const Y = v => PT + (1 - (v - mn) / (mx - mn)) * (H - PT - PB);
+  const poly = points.map((pt, i) => `${X(i).toFixed(1)},${Y(pt.value).toFixed(1)}`).join(' ');
+  const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+  const firstLabel = points[0].label, lastLabel = points[points.length - 1].label;
+  wrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;background:var(--panel);border:1px solid var(--border);border-radius:0.4rem">
+    <line x1="${PL}" y1="${Y(avg).toFixed(1)}" x2="${W - PR}" y2="${Y(avg).toFixed(1)}" stroke="var(--text-dim)" stroke-dasharray="4 3" />
+    <polyline points="${poly}" fill="none" stroke="var(--led-amber)" stroke-width="2" stroke-linejoin="round" />
+    ${points.map((pt, i) => `<circle cx="${X(i).toFixed(1)}" cy="${Y(pt.value).toFixed(1)}" r="3" fill="var(--led-amber)" />`).join('')}
+    <text x="4" y="${Y(mx).toFixed(1) + 3}" fill="var(--text-dim)" font-size="10">${mx}</text>
+    <text x="4" y="${Y(mn).toFixed(1) + 3}" fill="var(--text-dim)" font-size="10">${mn}</text>
+    <text x="${PL}" y="${H - 6}" fill="var(--text-dim)" font-size="10">${firstLabel}</text>
+    <text x="${W - PR - 44}" y="${H - 6}" fill="var(--text-dim)" font-size="10">${lastLabel}</text>
+  </svg><div class="row2-hint" style="margin-top:0.3rem">${points.length} POINTS · AVG ${avg.toFixed(2)} · FIRST ${points[0].value} · LAST ${points[points.length - 1].value} · DASHED = AVG</div>`;
+}
+
+/* ══════════════════════════════════════
+   TAB: HISTORY
+══════════════════════════════════════ */
+let histGameType = 'all';
+let histSelectedPids = new Set();
+function renderHistoryPills() {
+  renderPlayerPills('hist-player-pills', histSelectedPids, () => { renderHistoryPills(); renderHistoryList(); });
+}
+function renderHistoryList() {
+  const wrap = document.getElementById('hist-list');
+  let games = filterGamesByPeriod(getGames(), statsPeriod);
+  if (histGameType !== 'all') games = games.filter(g => g.gameType === histGameType);
+  if (histSelectedPids.size > 0) games = games.filter(g => [...histSelectedPids].every(pid => g.players.some(p => p.pid === pid)));
+  games = games.sort((a, b) => new Date(b.date) - new Date(a.date));
+  if (!games.length) { wrap.innerHTML = '<div class="row2-hint">NO GAMES MATCH THESE FILTERS.</div>'; return; }
+  const playersObj = getPlayers();
+  // History rows show the WINNER (not W/L for one arbitrary viewer),
+  // so a list with many players is never misleading. Detail is one tap away.
+  wrap.innerHTML = games.map(g => {
+    const winner = g.players.find(pl => pl.pid === g.winner);
+    const dateStr = new Date(g.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    const names = g.players.map(pl => escapeHtml(pl.name)).join(', ');
+    return `<div class="hist-row" style="cursor:pointer" onclick="showGameDetailById('${g.gameId}')" title="Tap for round-by-round detail">
+      <div class="hist-top"><span class="hist-type">${variantLabel(g)}</span><span class="hist-date">${dateStr}</span></div>
+      <div class="hist-bottom"><span class="hist-opp">${names}</span><span class="hist-stat">WINNER: ${escapeHtml(winner ? winner.name : '—')}</span></div>
+    </div>`;
+  }).join('') + `<div class="row2-hint" style="margin-top:0.6rem">${games.length} GAME${games.length === 1 ? '' : 'S'} · TAP ANY GAME FOR DETAIL.</div>`;
+}
+
+/* ══════════════════════════════════════
    TAB 4: PLAYERS ADMIN
 ══════════════════════════════════════ */
 function renderPlayersAdmin() {
   const wrap = document.getElementById('players-admin-list');
   const playersObj = getPlayers();
   const list = Object.values(playersObj).sort((a, b) => a.name.localeCompare(b.name));
+  // Tonight's lineup lives at the top of this tab: add any visible
+  // player for tonight, and game-setup dropdowns then only offer
+  // those players (today only — it expires overnight). The full
+  // league feature will reuse this as its league-night lineup.
+  const roster = getNightRoster();
+  const rosterHtml = `<div class="s-section" style="margin-bottom:1rem">
+    <span class="s-label">[ TONIGHT'S LINEUP — LEAGUE-NIGHT FOUNDATION ]</span>
+    <div class="row2-hint" style="margin-bottom:0.6rem">${roster.length ? roster.map(pid => escapeHtml((playersObj[pid] || {}).name || pid)).join(' · ') : 'NO LINEUP SET — GAME SETUP SHOWS ALL VISIBLE PLAYERS.'}<br>WHEN A LINEUP IS SET, ONLY THOSE PLAYERS APPEAR IN GAME SETUP TODAY. STATS ARE NEVER NARROWED TO TONIGHT.</div>
+    <div style="display:flex;flex-wrap:wrap;gap:0.4rem">
+      ${visiblePlayers().sort((a, b) => a.name.localeCompare(b.name)).map(pl => `<button class="pa-btn${roster.includes(pl.pid) ? ' on' : ''}" data-roster-pid="${pl.pid}" style="padding:0.4rem 0.7rem">${roster.includes(pl.pid) ? '✓ ' : '+ '}${escapeHtml(pl.name)}</button>`).join('')}
+      ${roster.length ? `<button class="pa-btn danger" id="roster-clear" style="padding:0.4rem 0.7rem">CLEAR TONIGHT</button>` : ''}
+    </div>
+  </div>`;
+  wrap.innerHTML = rosterHtml;
+  wrap.querySelectorAll('[data-roster-pid]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const pid = btn.dataset.rosterPid;
+      if (roster.includes(pid)) removeFromNightRoster(pid); else addToNightRoster(pid);
+      renderPlayersAdmin();
+    });
+  });
+  const clearBtn = wrap.querySelector('#roster-clear');
+  if (clearBtn) clearBtn.addEventListener('click', () => { clearNightRoster(); renderPlayersAdmin(); });
+  const listWrap = document.createElement('div');
+  wrap.appendChild(listWrap);
+  // From here on, render into listWrap (not wrap) so the roster stays.
+  const _wrap = listWrap;
   if (!list.length) {
-    wrap.innerHTML = '<div class="row2-hint">NO PLAYERS YET — ADD ONE FROM ANY GAME SCREEN.</div>';
+    _wrap.innerHTML = '<div class="row2-hint">NO PLAYERS YET — ADD ONE FROM ANY GAME SCREEN.</div>';
     return;
   }
+  // Rebind: the code below expects `wrap` to be the list container.
+  // (It appends rows; we swap the variable by shadowing via a wrapper.)
+  renderPlayersAdminList(_wrap, playersObj, list);
+  return;
+}
+function renderPlayersAdminList(wrap, playersObj, list) {
   wrap.innerHTML = '';
   list.forEach(p => {
     const games = getGames().filter(g => g.players.some(pl => pl.pid === p.pid)).length;
@@ -619,7 +817,7 @@ function renderPlayersAdmin() {
     nameEl.className = 'pa-name';
     nameEl.href = `profile.html?pid=${encodeURIComponent(p.pid)}`;
     nameEl.style.color = 'inherit'; nameEl.style.textDecoration = 'none';
-    nameEl.textContent = `${displayName(p, playersObj)} (${games} GAMES)`;
+    nameEl.textContent = `${displayName(p, playersObj)} (${games} GAMES)${p.hidden ? ' — HIDDEN' : ''}`;
     const btns = document.createElement('div');
     btns.className = 'pa-btns';
     const renameBtn = document.createElement('button');
@@ -659,7 +857,17 @@ function renderPlayersAdmin() {
       renderLeaderboardTable();
       renderComparePills(); renderCompareResult();
     });
-    btns.append(renameBtn, delBtn);
+    const hideBtn = document.createElement('button');
+    hideBtn.className = 'pa-btn'; hideBtn.textContent = p.hidden ? 'SHOW' : 'HIDE';
+    hideBtn.title = p.hidden ? 'Show this player in stats and dropdowns again' : 'Hide from stats and dropdowns (games kept, reversible)';
+    hideBtn.addEventListener('click', () => {
+      setPlayerHidden(p.pid, !p.hidden);
+      toast(p.hidden ? 'PLAYER SHOWN' : 'PLAYER HIDDEN');
+      renderPlayersAdmin();
+      renderPlayerPills('lb-player-pills', lbSelectedPids, renderLeaderboardTable);
+      renderLeaderboardTable();
+    });
+    btns.append(renameBtn, hideBtn, delBtn);
     row.append(nameEl, btns);
     wrap.appendChild(row);
   });
@@ -673,6 +881,21 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('tabbtn-mystats').addEventListener('click', () => switchTab('mystats'));
   document.getElementById('tabbtn-compare').addEventListener('click', () => switchTab('compare'));
   document.getElementById('tabbtn-players').addEventListener('click', () => switchTab('players'));
+  document.getElementById('tabbtn-history').addEventListener('click', () => switchTab('history'));
+
+  document.getElementById('date-pills').addEventListener('click', e => {
+    const c = e.target.closest('.chip'); if (!c) return;
+    statsPeriod = c.dataset.period;
+    document.querySelectorAll('#date-pills .chip').forEach(x => x.classList.toggle('on', x === c));
+    rerenderCurrentTab();
+  });
+
+  document.getElementById('hist-gametype-pills').addEventListener('click', e => {
+    const c = e.target.closest('.chip'); if (!c) return;
+    histGameType = c.dataset.type;
+    document.querySelectorAll('#hist-gametype-pills .chip').forEach(x => x.classList.toggle('on', x === c));
+    renderHistoryList();
+  });
 
   document.getElementById('lb-gametype-pills').addEventListener('click', e => {
     const c = e.target.closest('.chip'); if (!c) return;

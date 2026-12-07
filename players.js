@@ -16,6 +16,7 @@
 const PLAYERS_KEY      = 'darts_players';   // all saved player profiles
 const GAMES_KEY        = 'darts_games';     // all completed game records
 const DEVICE_OWNER_KEY = 'darts_device_owner'; // pid of phone owner
+const ROSTER_KEY       = 'darts_night_roster'; // tonight's lineup: {date, pids} — date-scoped, so it expires overnight
 
 // Special pid used for guest players — never stored in registry
 const GUEST_PID = 'pid_guest';
@@ -179,6 +180,7 @@ function deletePlayer(pid) {
   if (!players[pid]) return false;
   delete players[pid];
   savePlayers(players);
+  try { removeFromNightRoster(pid); } catch (e) {}
   if (getDeviceOwnerPid() === pid) {
     try { localStorage.removeItem(DEVICE_OWNER_KEY); } catch (e) {}
   }
@@ -211,22 +213,98 @@ function displayName(player, players) {
   return player.name;
 }
 
+// ── HIDE / SHOW ────────────────────────────────────────────────────────
+// hidden: true means the player is logged (games kept) but hidden from
+// stats, compare pills, profile picker and game-setup dropdowns, so
+// irregulars don't clutter the lists. Unhiding is one tap, nothing is lost.
+function isPlayerHidden(pid) {
+  const players = getPlayers();
+  return !!(players[pid] && players[pid].hidden);
+}
+function setPlayerHidden(pid, hidden) {
+  const players = getPlayers();
+  if (!players[pid]) return false;
+  players[pid].hidden = !!hidden;
+  savePlayers(players);
+  return true;
+}
+function visiblePlayers() {
+  return Object.values(getPlayers()).filter(p => !p.hidden);
+}
+
+// ── TONIGHT'S LINEUP (league-night roster, local foundation) ─────────────
+// A roster for ONE night: players added here, for today's date only.
+// When the roster is active, game-setup dropdowns (buildPlayerSlot via
+// sortedPlayers) only offer roster players. Stats pages ignore the
+// roster — they always show all visible players. The full league +
+// bracket feature will reuse this roster as its "league night" lineup;
+// this local version is deliberately small so it works with no server.
+// Roster date is local YYYY-MM-DD, so it automatically stops applying
+// the next morning — no manual clear needed, though Clear is offered.
+function _todayLocal() {
+  const d = new Date();
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function getNightRoster() {
+  try {
+    const r = JSON.parse(localStorage.getItem(ROSTER_KEY)) || {};
+    return (r.date === _todayLocal() && Array.isArray(r.pids)) ? r.pids : [];
+  } catch (e) { return []; }
+}
+function isNightRosterActive() { return getNightRoster().length > 0; }
+function addToNightRoster(pid) {
+  const pids = getNightRoster();
+  if (!pids.includes(pid)) pids.push(pid);
+  try { localStorage.setItem(ROSTER_KEY, JSON.stringify({ date: _todayLocal(), pids })); } catch (e) {}
+}
+function removeFromNightRoster(pid) {
+  const pids = getNightRoster().filter(x => x !== pid);
+  try { localStorage.setItem(ROSTER_KEY, JSON.stringify({ date: _todayLocal(), pids })); } catch (e) {}
+}
+function clearNightRoster() {
+  try { localStorage.removeItem(ROSTER_KEY); } catch (e) {}
+}
+
+// ── DATE PERIOD FILTER ───────────────────────────────────────────────────
+// period: 'all' | 'ytd' (this calendar year) | 'mtd' (this calendar month).
+// Uses the game's ISO date in local time, so a game played late on the
+// 31st counts in the right month even across timezones.
+function isInPeriod(dateStr, period) {
+  if (!period || period === 'all') return true;
+  const d = new Date(dateStr);
+  if (isNaN(d)) return false;
+  const now = new Date();
+  if (period === 'ytd') return d.getFullYear() === now.getFullYear();
+  if (period === 'mtd') return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
+  return true;
+}
+function filterGamesByPeriod(games, period) {
+  return (games || []).filter(g => isInPeriod(g.date, period));
+}
+
 // ── DROPDOWN SORT ─────────────────────────────────────────────────────────────
 
-// sortedPlayers(excludePids)
+// sortedPlayers(excludePids, opts)
 // Returns an array of player objects sorted for the dropdown:
 //   1. Device owner first
 //   2. Then by most recently played (lastPlayed descending)
 //   3. Then alphabetically by name
 //
 // excludePids → array of pids already selected in other slots (so they don't appear again)
-function sortedPlayers(excludePids = []) {
+// opts.includeHidden (default false) → also list hidden players
+// opts.applyRoster (default true) → when tonight's roster is active,
+//   only roster players are listed (game setup). Stats pages pass
+//   applyRoster:false so they are never narrowed to tonight.
+function sortedPlayers(excludePids = [], opts = {}) {
   const players   = getPlayers();
   const ownerPid  = getDeviceOwnerPid();
   const exclude   = new Set(excludePids);
+  const roster    = (opts.applyRoster !== false && isNightRosterActive()) ? new Set(getNightRoster()) : null;
 
   return Object.values(players)
     .filter(p => !exclude.has(p.pid))  // remove already-selected players
+    .filter(p => opts.includeHidden || !p.hidden)
+    .filter(p => !roster || roster.has(p.pid))
     .sort((a, b) => {
       // Rule 1: device owner always first
       if (a.pid === ownerPid) return -1;
@@ -527,8 +605,8 @@ function logGame(record) {
 // getCareerMPR(pid, variant)
 // Calculates a player's lifetime average MPR across all cricket games.
 // variant → 'regular' | 'cutthroat' | 'hit-only' | null (null = all variants)
-function getCareerMPR(pid, variant = null) {
-  const games = getGames();
+function getCareerMPR(pid, variant = null, period = 'all') {
+  const games = filterGamesByPeriod(getGames(), period);
   let totalMarks  = 0;
   let totalRounds = 0;
 
@@ -553,9 +631,9 @@ function getCareerMPR(pid, variant = null) {
 // are skipped — the result is null (shown as "—") until the player
 // plays a game with the new logging. See x01.html/cricket.html, which
 // now record highestVisit / highestMarksInRound in logGame() results.
-function getHighestX01Visit(pid) {
+function getHighestX01Visit(pid, period = 'all') {
   let best = null;
-  getGames().forEach(g => {
+  filterGamesByPeriod(getGames(), period).forEach(g => {
     if (g.gameType !== 'x01') return;
     const r = g.results[pid];
     if (!r || r.highestVisit == null) return;
@@ -564,9 +642,9 @@ function getHighestX01Visit(pid) {
   return best;
 }
 
-function getHighestCricketMarks(pid) {
+function getHighestCricketMarks(pid, period = 'all') {
   let best = null;
-  getGames().forEach(g => {
+  filterGamesByPeriod(getGames(), period).forEach(g => {
     if (g.gameType !== 'cricket') return;
     const r = g.results[pid];
     if (!r || r.highestMarksInRound == null) return;
@@ -578,8 +656,8 @@ function getHighestCricketMarks(pid) {
 // getCareerPPD(pid, variant)
 // Calculates a player's lifetime average PPD across all x01 games.
 // variant → e.g. '501-single-in-double-out' | null (null = all variants)
-function getCareerPPD(pid, variant = null) {
-  const games = getGames();
+function getCareerPPD(pid, variant = null, period = 'all') {
+  const games = filterGamesByPeriod(getGames(), period);
   let totalPoints = 0;
   let totalDarts  = 0;
 
@@ -594,4 +672,53 @@ function getCareerPPD(pid, variant = null) {
 
   if (totalDarts === 0) return null;
   return +(totalPoints / totalDarts).toFixed(2);
+}
+
+// getBestGamePPD(pid, period, variant) / getBestGameMPR(pid, period, variant)
+// Best SINGLE-GAME average ever: the highest per-game PPD (x01) or MPR
+// (cricket) in one completed game. This is NOT the highest single visit
+// / round (getHighestX01Visit / getHighestCricketMarks) and NOT the
+// career average (getCareerPPD / getCareerMPR) — it answers "what was
+// your best whole game?". Returns null when no qualifying game exists.
+function getBestGamePPD(pid, period = 'all', variant = null) {
+  let best = null;
+  filterGamesByPeriod(getGames(), period).forEach(g => {
+    if (g.gameType !== 'x01') return;
+    if (variant && g.variant !== variant) return;
+    const r = g.results[pid];
+    if (!r || r.ppd == null) return;
+    if (best === null || r.ppd > best) best = r.ppd;
+  });
+  return best;
+}
+function getBestGameMPR(pid, period = 'all', variant = null) {
+  let best = null;
+  filterGamesByPeriod(getGames(), period).forEach(g => {
+    if (g.gameType !== 'cricket') return;
+    if (variant && g.variant !== variant) return;
+    const r = g.results[pid];
+    if (!r || r.mpr == null) return;
+    if (best === null || r.mpr > best) best = r.mpr;
+  });
+  return best;
+}
+
+// ── EXPORT (local, pre-server) ────────────────────────────────────────────
+// buildExportData(deviceLabel) returns everything needed for the one-time
+// server import, in one JSON object. It deliberately does NOT include
+// darts_device_owner (a local setting) or paused/in-progress game saves
+// (those are keyed by name, not pid, and are not completed history).
+// The file is meant to be sent privately to the person doing the import,
+// never committed to the public repo.
+function buildExportData(deviceLabel) {
+  let throwHistory = {};
+  try { throwHistory = JSON.parse(localStorage.getItem('darts_throw_history')) || {}; } catch (e) {}
+  return {
+    exportVersion: 1,
+    exportedAt: new Date().toISOString(),
+    deviceLabel: deviceLabel || '',
+    players: getPlayers(),
+    games: getGames(),
+    throwHistory,
+  };
 }

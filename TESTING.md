@@ -90,3 +90,15 @@ you do.
   in en-GB until you add `assets/0.wav`.
 - The other SFX in the app were already silent stubs; the bell only
   gates the No Score sound for now.
+
+
+## New in this batch (history / stats / roster / data)
+- [ ] STATS → HISTORY: list all games, filter by DATE (ALL/YTD/MTD), game type, and player. Tap any game → detail overlay.
+- [ ] DETAIL: new games show visit-by-visit (x01: score + score left, busts marked) or marks per round (cricket). Old games show totals + "not recorded" note — round detail cannot be invented for old games.
+- [ ] STATS date pills: ALL / THIS YEAR / THIS MONTH change Leaderboard, My Stats, Compare, and History together.
+- [ ] TREND CHART (My Stats): pick a player, X01 PPD or Cricket MPR, per game or per month. Needs at least 2 games; dashed line = average.
+- [ ] BEST GAME AVERAGE: Leaderboard has a BEST AVG column, My Stats and Compare show best whole-game PPD/MPR, separate from HIGHEST single visit/round.
+- [ ] PLAYERS → HIDE/SHOW: hidden players disappear from stats, compare, profile picker, and game dropdowns, but their games stay and unhiding restores them.
+- [ ] PLAYERS → TONIGHT'S LINEUP: add players for today only; game setup then only offers those players today, stats are never narrowed. Lineup expires overnight.
+- [ ] DATA (hub card): Export downloads one JSON (players + games + throw counts, no device owner, no paused games). Import Preview maps each source player to a player on this device (or Create new / Guest), flags suspected duplicates, skips games already here, and throw-count import is OFF by default.
+- [ ] LEAGUE NOTE: full league/bracket setup is NOT in this batch — tonight's lineup is its foundation, and league mode will reuse it.

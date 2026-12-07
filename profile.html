@@ -138,6 +138,7 @@ body.theme-bright .edit-modal-overlay { background: rgba(200,196,180,0.96); }
 <script src="sfx.js"></script>
 <script src="utils.js"></script>
 <script src="players.js"></script>
+<script src="game-detail.js"></script>
 </head>
 <body>
 
@@ -226,7 +227,7 @@ function renderHistRow(game, viewerPid) {
   const won = game.winner === viewerPid;
   const dateStr = new Date(game.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
   return `
-    <div class="hist-row">
+    <div class="hist-row" style="cursor:pointer" onclick="showGameDetailById('${game.gameId}')" title="Tap for round-by-round detail">
       <div class="hist-top">
         <span class="hist-result ${won ? 'win' : 'loss'}">${won ? 'W' : 'L'}</span>
         <span class="hist-type">${variantLabel(game)}</span>
@@ -247,7 +248,7 @@ function renderPlayerPicker() {
   document.getElementById('profile-title-text').textContent = 'SELECT PLAYER';
 
   const playersObj = getPlayers();
-  const allPlayers = Object.values(playersObj);
+  const allPlayers = Object.values(playersObj).filter(pl => !pl.hidden);
 
   document.getElementById('profile-content').innerHTML = `
     <div class="s-section">
@@ -338,6 +339,7 @@ function renderProfile(pid) {
       </div>
 
       <div class="row2-hint" style="margin:0.5rem 0 0">${games.length} GAMES · ${winCount}W-${lossCount}L (${winPct})</div>
+      <div class="row2-hint" style="margin:0.3rem 0 0">BEST X01 GAME: ${getBestGamePPD(pid) !== null ? getBestGamePPD(pid) : '—'} PPD · BEST CRICKET GAME: ${getBestGameMPR(pid) !== null ? getBestGameMPR(pid) : '—'} MPR</div>
 
       ${isOwner
         ? `<div class="owner-badge">★ DEVICE OWNER</div>`
@@ -345,7 +347,7 @@ function renderProfile(pid) {
     </div>
 
     <div class="s-section" style="margin-top:1.4rem">
-      <span class="s-label">[ GAME HISTORY ]</span>
+      <span class="s-label">[ GAME HISTORY — TAP A GAME FOR DETAIL ]</span>
       <div id="profile-history">
         ${games.length === 0
           ? '<div class="row2-hint">NO GAMES LOGGED YET.</div>'
