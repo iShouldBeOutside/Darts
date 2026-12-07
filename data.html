@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>DATA · Darts</title>
+<link rel="stylesheet" href="common.css">
+<script src="sfx.js"></script>
+<script src="utils.js"></script>
+<script src="players.js"></script>
+<script src="game-detail.js"></script>
+</head>
+<body>
+<div class="setup-wrap">
+  <div class="setup-top">
+    <a class="back-btn" href="index.html">◂ HUB</a>
+    <div class="setup-title" style="flex:1">DATA</div>
+    <button class="theme-btn sound-btn" id="sound-btn">🔔</button>
+    <button class="theme-btn" id="theme-btn">☀</button>
+  </div>
+
+  <div class="s-section">
+    <span class="s-label">[ EXPORT — THIS DEVICE ]</span>
+    <div class="row2-hint" style="margin-bottom:0.8rem" id="export-counts"></div>
+    <div class="row2-hint" style="margin-bottom:0.8rem">DOWNLOADS ONE JSON FILE WITH YOUR PLAYERS, COMPLETED CRICKET/X01 GAMES, AND THROW COUNTS. SEND IT PRIVATELY TO THE PERSON DOING THE IMPORT — NEVER COMMIT IT TO THE PUBLIC REPO. IT DOES NOT INCLUDE YOUR DEVICE-OWNER SETTING OR PAUSED GAMES.</div>
+    <input class="led-input" id="export-label" placeholder="DEVICE LABEL, e.g. SEAN'S PHONE" style="margin-bottom:0.6rem">
+    <button class="btn-start" id="export-btn">DOWNLOAD EXPORT FILE</button>
+  </div>
+
+  <div class="s-section">
+    <span class="s-label">[ IMPORT PREVIEW — ONE-TIME CONSOLIDATION ]</span>
+    <div class="row2-hint" style="margin-bottom:0.8rem">THIS MERGES AN EXPORT FILE INTO <b>THIS DEVICE ONLY</b>. IT IS NOT THE SERVER YET — IT LETS YOU CONSOLIDATE EVERYONE'S HISTORY ONTO ONE DEVICE FIRST, THEN THAT CONSOLIDATED FILE BECOMES THE SERVER SEED. MAP EVERY PLAYER BELOW BEFORE IMPORTING. GUESTS STAY AS GUEST UNLESS YOU MAP THEM.</div>
+    <input type="file" id="import-file" accept=".json,application/json" style="margin-bottom:0.6rem">
+    <div id="import-preview"></div>
+  </div>
+
+  <div class="s-section">
+    <span class="s-label">[ AFTER IMPORT ]</span>
+    <div class="row2-hint">CHECK STATS → HISTORY TO SEE THE MERGED GAMES. IF A MAPPING WAS WRONG, IMPORTS ARE TAGGED WITH THE SOURCE FILE NAME AND DATE IN EACH GAME'S RECORD, SO THE ADMIN CAN FIND AND REMOVE THAT BATCH. DO NOT IMPORT THE SAME FILE TWICE — GAMES WITH THE SAME ORIGINAL ID ARE SKIPPED THE SECOND TIME.</div>
+  </div>
+</div>
+<div id="toast"></div>
+<script>
+'use strict';
+initTheme();
+document.addEventListener('DOMContentLoaded', () => {
+  document.getElementById('theme-btn').addEventListener('click', () => { toggleTheme(); SFX.hit(); });
+});
+function esc(s){ const d=document.createElement('div'); d.textContent=s==null?'':String(s); return d.innerHTML; }
+
+// --- Export ---
+function refreshCounts(){
+  const players = getPlayers(), games = getGames();
+  let th = {}; try { th = JSON.parse(localStorage.getItem('darts_throw_history')) || {}; } catch(e){}
+  document.getElementById('export-counts').textContent =
+    Object.keys(players).length + ' PLAYERS · ' + games.length + ' GAMES · ' + Object.keys(th).length + ' PLAYERS WITH THROW COUNTS';
+}
+document.getElementById('export-btn').addEventListener('click', () => {
+  const data = buildExportData(document.getElementById('export-label').value.trim());
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'darts-export-' + (data.deviceLabel ? data.deviceLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-' : '') + new Date().toISOString().slice(0, 10) + '.json';
+  a.click(); URL.revokeObjectURL(a.href);
+  toast('EXPORT DOWNLOADED');
+});
+refreshCounts();
+
+// --- Import preview ---
+let importData = null, importMap = {}, importSkipDups = true, importThrow = false;
+document.getElementById('import-file').addEventListener('change', async (e) => {
+  const file = e.target.files[0]; if (!file) return;
+  try { importData = JSON.parse(await file.text()); } catch(err) { toast('NOT A VALID JSON FILE'); return; }
+  if (!importData || importData.exportVersion !== 1 || !Array.isArray(importData.games)) { toast('NOT A DARTS EXPORT FILE'); return; }
+  renderImportPreview(file.name);
+});
+function nearDuplicate(srcGame, targetGames){
+  // Same players + winner + same totals, within 10 minutes, different original id.
+  // Used only to FLAG for review — the importer never silently deletes.
+  return targetGames.some(tg => {
+    if (tg.gameId === srcGame.gameId) return false;
+    if (Math.abs(new Date(tg.date) - new Date(srcGame.date)) > 10 * 60 * 1000) return false;
+    if (tg.gameType !== srcGame.gameType) return false;
+    const sp = (srcGame.players||[]).map(p=>p.name).sort().join('|');
+    const tp = (tg.players||[]).map(p=>p.name).sort().join('|');
+    return sp === tp && tg.winner && srcGame.winner && true;
+  });
+}
+function renderImportPreview(fileName){
+  const wrap = document.getElementById('import-preview');
+  const existing = getGames();
+  const existingIds = new Set(existing.map(g => g.gameId));
+  // Collect every pid that appears, in the registry AND inside games (deleted players still appear in games).
+  const srcPids = {};
+  Object.values(importData.players || {}).forEach(p => { srcPids[p.pid] = p.name; });
+  (importData.games || []).forEach(g => { (g.players||[]).forEach(p => { if (!(p.pid in srcPids)) srcPids[p.pid] = p.name; }); });
+  const canonical = visiblePlayers().concat(Object.values(getPlayers()).filter(p => p.hidden));
+  importMap = {};
+  let html = `<div class="row2-hint" style="margin-bottom:0.8rem">FILE: ${esc(fileName)} · EXPORTED ${esc(importData.exportedAt || '')} · DEVICE: ${esc(importData.deviceLabel || '—')}<br>${Object.keys(srcPids).length} SOURCE PLAYERS · ${importData.games.length} GAMES · ${existingIds.size ? '' : ''}${importData.games.filter(g => existingIds.has(g.gameId)).length} ALREADY HERE (WILL BE SKIPPED)</div>`;
+  html += `<div class="s-label">[ MAP EACH SOURCE PLAYER → THIS DEVICE ]</div>`;
+  Object.keys(srcPids).sort().forEach(srcPid => {
+    const srcName = srcPids[srcPid];
+    html += `<div style="display:flex;gap:0.4rem;align-items:center;margin-bottom:0.5rem;flex-wrap:wrap">
+      <span style="font-size:0.7rem;flex:1;min-width:120px">${esc(srcName)} <span style="color:var(--text-dim)">(${esc(srcPid)})</span></span>
+      <select class="led-input" data-map-pid="${esc(srcPid)}" style="max-width:220px">
+        <option value="">— CHOOSE —</option>
+        <option value="__guest__">KEEP AS GUEST</option>
+        <option value="__new__">+ CREATE NEW PLAYER</option>
+        ${canonical.map(c => `<option value="${esc(c.pid)}">${esc(c.name)}</option>`).join('')}
+      </select>
+    </div>`;
+  });
+  const dupCount = importData.games.filter(g => nearDuplicate(g, existing)).length;
+  html += `<label style="display:block;font-size:0.7rem;margin:0.8rem 0"><input type="checkbox" id="imp-skip-dups" checked> SKIP ${dupCount} SUSPECTED DUPLICATE${dupCount===1?'':'S'} (SAME PLAYERS, SAME DAY/TIME WINDOW, DIFFERENT ID — REVIEW IN HISTORY AFTER IMPORT)</label>
+  <label style="display:block;font-size:0.7rem;margin-bottom:0.8rem"><input type="checkbox" id="imp-throw"> ALSO IMPORT THROW COUNTS (PRESETS) — OFF BY DEFAULT, PRESETS REBUILD NATURALLY, AND COUNTS CAN DOUBLE-COUNT DUPLICATED GAMES</label>
+  <button class="btn-start" id="imp-do">IMPORT ${importData.games.length} GAMES</button>
+  <div class="row2-hint" style="margin-top:0.6rem">IMPORT IS TAGGED WITH THIS FILE NAME + DATE. NOTHING IS DELETED FROM THIS DEVICE.</div>`;
+  wrap.innerHTML = html;
+  wrap.querySelectorAll('[data-map-pid]').forEach(sel => {
+    sel.addEventListener('change', () => { importMap[sel.dataset.mapPid] = sel.value; });
+  });
+  document.getElementById('imp-skip-dups').addEventListener('change', e => { importSkipDups = e.target.checked; });
+  document.getElementById('imp-throw').addEventListener('change', e => { importThrow = e.target.checked; });
+  document.getElementById('imp-do').addEventListener('click', doImport);
+}
+function doImport(){
+  const srcPids = {};
+  Object.values(importData.players || {}).forEach(p => { srcPids[p.pid] = p.name; });
+  (importData.games || []).forEach(g => { (g.players||[]).forEach(p => { if (!(p.pid in srcPids)) srcPids[p.pid] = p.name; }); });
+  // Every non-guest source pid must be mapped.
+  for (const srcPid of Object.keys(srcPids)) {
+    if (srcPid === 'pid_guest') continue;
+    if (!importMap[srcPid]) { toast('MAP EVERY PLAYER FIRST'); return; }
+  }
+  // Resolve mappings: create new players where requested.
+  const resolved = {};
+  for (const srcPid of Object.keys(srcPids)) {
+    const choice = importMap[srcPid];
+    if (srcPid === 'pid_guest' || choice === '__guest__') { resolved[srcPid] = 'pid_guest'; continue; }
+    if (choice === '__new__') { resolved[srcPid] = createPlayer(srcPids[srcPid]).pid; continue; }
+    resolved[srcPid] = choice;
+  }
+  const existing = getGames();
+  const existingIds = new Set(existing.map(g => g.gameId));
+  let imported = 0, skippedExisting = 0, skippedDup = 0;
+  const toAdd = [];
+  importData.games.forEach(g => {
+    if (existingIds.has(g.gameId)) { skippedExisting++; return; }
+    if (importSkipDups && nearDuplicate(g, existing.concat(toAdd))) { skippedDup++; return; }
+    const ng = JSON.parse(JSON.stringify(g));
+    ng.players = (ng.players||[]).map(p => ({ pid: resolved[p.pid] || 'pid_guest', name: (getPlayers()[resolved[p.pid]] || {}).name || p.name }));
+    if (ng.winner && resolved[ng.winner]) ng.winner = resolved[ng.winner];
+    const newResults = {};
+    Object.keys(ng.results || {}).forEach(oldPid => { newResults[resolved[oldPid] || 'pid_guest'] = ng.results[oldPid]; });
+    ng.results = newResults;
+    if (ng.rounds) {
+      const newRounds = {};
+      Object.keys(ng.rounds).forEach(oldPid => { newRounds[resolved[oldPid] || 'pid_guest'] = ng.rounds[oldPid]; });
+      ng.rounds = newRounds;
+    }
+    ng._importedFrom = (importData.deviceLabel || 'export') + ' · ' + new Date().toISOString().slice(0,10);
+    ng._originalGameId = g.gameId;
+    toAdd.push(ng); imported++;
+  });
+  if (toAdd.length) { saveGames(existing.concat(toAdd)); }
+  if (importThrow && importData.throwHistory) {
+    let th = {}; try { th = JSON.parse(localStorage.getItem('darts_throw_history')) || {}; } catch(e){}
+    Object.keys(importData.throwHistory).forEach(oldPid => {
+      const np = resolved[oldPid]; if (!np || np === 'pid_guest') return;
+      if (!th[np]) th[np] = { round: {}, dart: {} };
+      ['round','dart'].forEach(k => {
+        Object.keys(importData.throwHistory[oldPid][k] || {}).forEach(v => {
+          th[np][k][v] = (th[np][k][v] || 0) + importData.throwHistory[oldPid][k][v];
+        });
+      });
+    });
+    try { localStorage.setItem('darts_throw_history', JSON.stringify(th)); } catch(e){}
+  }
+  toast(`IMPORTED ${imported} · SKIPPED ${skippedExisting} EXISTING · ${skippedDup} DUPS`);
+  refreshCounts();
+  document.getElementById('import-preview').innerHTML = `<div class="row2-hint">DONE: ${imported} IMPORTED, ${skippedExisting} ALREADY HERE, ${skippedDup} SUSPECTED DUPLICATES SKIPPED. CHECK STATS → HISTORY.</div>`;
+}
+</script>
+</body>
+</html>

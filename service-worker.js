@@ -6,7 +6,7 @@
 // ── 1. CACHE NAME ──────────────────────────────────────────────────────────
 // Change the version string (e.g. "v2") whenever you deploy an update.
 // This forces old caches to be cleared automatically.
-const CACHE_NAME = "darts-cache-v5";
+const CACHE_NAME = "darts-cache-v6";
 
 // ── 2. FILES TO PRE-CACHE ON INSTALL ───────────────────────────────────────
 // These are fetched and stored the moment the PWA is first installed.
@@ -20,6 +20,8 @@ const PRECACHE_URLS = [
   "/Darts/sfx.js",
   "/Darts/utils.js",
   "/Darts/players.js",
+  "/Darts/game-detail.js",
+  "/Darts/data.html",
   "/Darts/dartlogic.js",
   "/Darts/manifest.json",
   "/Darts/icon-192.png",

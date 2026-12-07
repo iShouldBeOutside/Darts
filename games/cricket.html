@@ -1139,12 +1139,24 @@ function doWin(winnerName, winnerIdx, subText) {
     };
   });
 
+  // Round-by-round detail: marks earned in each round, per player.
+  // roundMarks is already built in results above (including the
+  // winner's final round, which never goes through nextPlayer()).
+  // Rebuild it here in the same way so the record carries it directly.
+  const rounds = {};
+  G.players.forEach((p, i) => {
+    const arr = [...(G.roundMarks ? (G.roundMarks[p] || []) : [])];
+    if (p === winnerName) arr.push((G.marks[p] || 0) - (turnStartMarks[p] || 0));
+    rounds[G.playerPids[i]] = arr;
+  });
+
   const record = {
     gameType: 'cricket',
     variant:  G.variant,
     players:  G.players.map((name, i) => ({ pid: G.playerPids[i], name })),
     winner:   G.playerPids[winnerIdx],
     results,
+    rounds,
   };
 
   // logGame is defined in players.js — saves to darts_games and updates player stats
